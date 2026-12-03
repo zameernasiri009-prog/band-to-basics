@@ -1,16 +1,24 @@
-import os
+ import os
 import re
+import uuid
 from flask import Flask, request, jsonify, render_template_string
-from gtts import gTTS
 
-from curriculum import LEVELS, get_drill_prompt
-from evaluator_engine import evaluate_speech
-from upgrade_engine import generate_phrase_and_idiom_upgrades
-from memory_engine import load_user_progress, record_session_result, get_due_mistakes, mark_mistake_practiced
+from curriculum import (
+    LEVELS,
+    get_grammar_topics_for_level,
+    get_prompt_item,
+    get_random_prompt_for_level,
+)
 
 app = Flask(__name__)
-AUDIO_DIR = os.path.join("static_audio")
-os.makedirs(AUDIO_DIR, exist_ok=True)
+
+# In-memory session store so deployment never fails on file permissions
+PROGRESS_STATE = {
+    "total_sessions": 0,
+    "score_sum": 0,
+    "average_score": 0,
+    "mistakes": [],
+}
 
 
 def compute_metrics(transcript: str, seconds: int) -> dict:
@@ -33,6 +41,117 @@ def compute_metrics(transcript: str, seconds: int) -> dict:
         "wpm": wpm,
         "filler_count": fillers,
         "pace_label": pace,
+    }
+
+
+def split_sentences(text: str) -> list:
+    parts = [s.strip() for s in re.split(r"[.!?]+", (text or "").strip()) if s.strip()]
+    return parts
+
+
+def evaluate_speech_local(transcript: str, prompt_data: dict, target_sentences: int, metrics: dict) -> dict:
+    clean = (transcript or "").strip()
+    sentences = split_sentences(clean)
+    actual_count = len(sentences) if sentences else (1 if clean else 0)
+    wc = metrics.get("word_count", 0)
+    lower = clean.lower()
+
+    grammar_issues = []
+    # Common spoken grammar checks
+    if re.search(r"\bi\s+is\b", lower):
+        grammar_issues.append({
+            "issue": "Subject-Verb Agreement ('to be')",
+            "original": "I is",
+            "correction": "I am",
+            "explanation": "Use 'am' with 'I' in the present tense.",
+        })
+    if re.search(r"\b(he|she|it)\s+(have|go|do|make|want|need|like)\b", lower):
+        grammar_issues.append({
+            "issue": "Third-Person Singular (-s / has)",
+            "original": "he/she/it + base verb",
+            "correction": "he/she/it + verb-s / has",
+            "explanation": "Singular third-person subjects take '-s' or 'has' in Present Simple.",
+        })
+    if re.search(r"\b(there\s+are\s+a\b|there\s+is\s+\w+s\b)", lower):
+        grammar_issues.append({
+            "issue": "There is / There are Agreement",
+            "original": "singular/plural mismatch",
+            "correction": "There is + singular / There are + plural",
+            "explanation": "Match 'is' with singular nouns and 'are' with plural nouns.",
+        })
+    if re.search(r"\bmore\s+\w+er\b", lower):
+        grammar_issues.append({
+            "issue": "Double Comparative",
+            "original": "more ...-er",
+            "correction": "either '-er' or 'more + adjective'",
+            "explanation": "Do not combine 'more' and '-er' on the same adjective.",
+        })
+
+    cues = [c.strip().lower() for c in (prompt_data.get("required_cues") or []) if c.strip()]
+    cue_hit = any(c in lower for c in cues) if cues else True
+
+    score = 0
+    if wc > 0:
+        score += 35
+        if actual_count >= target_sentences:
+            score += 25
+        else:
+            score += max(5, int(25 * (actual_count / max(1, target_sentences))))
+        score += 20 if cue_hit else 8
+        score += max(0, 20 - len(grammar_issues) * 7)
+    score = max(0, min(100, score))
+
+    sentence_feedback = (
+        f"You produced {actual_count} sentence(s) out of {target_sentences} target sentence(s) ({wc} words, {metrics.get('wpm', 0)} WPM)."
+        if wc > 0
+        else "No speech or text detected yet. Try speaking or typing your answer."
+    )
+
+    if wc == 0:
+        target_grammar_feedback = f"Focus on: {prompt_data.get('grammar_name', 'Target Grammar')}."
+    elif cue_hit and not grammar_issues:
+        target_grammar_feedback = f"Strong match for {prompt_data.get('grammar_name', 'Target Grammar')}!"
+    else:
+        target_grammar_feedback = (
+            f"Target pattern: {prompt_data.get('grammar_formula', '')}. "
+            f"Check your structure and try using a pattern like: {prompt_data.get('starter_frame', '')}"
+        )
+
+    if grammar_issues:
+        corrected_full_text = grammar_issues[0]["correction"] + " — " + clean
+    elif clean:
+        corrected_full_text = clean[0].upper() + clean[1:] + ("" if clean[-1] in ".!?" else ".")
+    else:
+        corrected_full_text = prompt_data.get("model_answer", "")
+
+    return {
+        "overall_score": score,
+        "sentence_feedback": sentence_feedback,
+        "target_grammar_feedback": target_grammar_feedback,
+        "corrected_full_text": corrected_full_text,
+        "grammar_issues": grammar_issues,
+    }
+
+
+def generate_upgrades_local(transcript: str, prompt_data: dict, level: str) -> dict:
+    model_ans = prompt_data.get("model_answer") or "I practice speaking clearly every day."
+    upgrades = []
+    low = (transcript or "").lower()
+    if "very good" in low or "good" in low:
+        upgrades.append({"basic": "good", "upgraded": "effective / helpful", "usage_note": "More specific for speaking descriptions."})
+    if "want" in low:
+        upgrades.append({"basic": "want to", "upgraded": "aim to / plan to", "usage_note": "Sounds more natural and intentional."})
+    if "think" in low:
+        upgrades.append({"basic": "I think", "upgraded": "From my perspective / I tend to think", "usage_note": "Useful for structured and IELTS-style answers."})
+    if not upgrades:
+        upgrades.append({
+            "basic": "simple daily sentence",
+            "upgraded": model_ans,
+            "usage_note": f"Model structure for {level}.",
+        })
+    return {
+        "phrase_upgrades": upgrades,
+        "native_rewrite": model_ans,
     }
 
 
@@ -63,7 +182,7 @@ HTML_PAGE = """
   <div class="wrap">
     <div class="banner">
       <h1 style="margin:0;">Born to Basics</h1>
-      <p style="margin:6px 0 0; color:#cbd5e1;">Pre-Beginner to IELTS Speaking & Grammar Coach</p>
+      <p style="margin:6px 0 0; color:#cbd5e1;">Pre-Beginner to IELTS Speaking &amp; Grammar Coach</p>
       <div id="stats"></div>
     </div>
 
@@ -71,6 +190,7 @@ HTML_PAGE = """
       <label><b>Level</b></label>
       <select id="levelSelect" onchange="loadPrompt()"></select>
       <div id="promptBox" style="margin-top:12px;"></div>
+      <button type="button" class="secondary" onclick="loadPrompt()">New Prompt</button>
     </div>
 
     <div class="card">
@@ -114,15 +234,17 @@ async function loadPrompt() {
   const res = await fetch(`/api/prompt?level=${encodeURIComponent(level)}`);
   currentPrompt = await res.json();
   document.getElementById("promptBox").innerHTML = `
-    <div><b>Grammar:</b> ${currentPrompt.grammar_name} <i>(${currentPrompt.grammar_formula})</i></div>
-    <div style="margin-top:6px;"><b>Target Sentences:</b> ${currentPrompt.target_sentences}</div>
-    <p style="font-size:17px; margin:10px 0;"><b>Prompt:</b> ${currentPrompt.prompt_text}</p>
-    <div style="color:#94a3b8; font-size:14px;"><b>Example:</b> ${currentPrompt.model_answer}</div>
+    <div><b>Topic:</b> ${currentPrompt.topic_title || ""}</div>
+    <div><b>Grammar:</b> ${currentPrompt.grammar_name || ""} <i>(${currentPrompt.grammar_formula || ""})</i></div>
+    <div style="margin-top:6px;"><b>Target Sentences:</b> ${currentPrompt.target_sentences || 1}</div>
+    <p style="font-size:17px; margin:10px 0;"><b>Prompt:</b> ${currentPrompt.prompt_text || currentPrompt.prompt || ""}</p>
+    <div style="color:#cbd5e1; font-size:14px;"><b>Starter:</b> ${currentPrompt.starter_frame || ""}</div>
+    <div style="color:#94a3b8; font-size:14px; margin-top:4px;"><b>Example:</b> ${currentPrompt.model_answer || ""}</div>
   `;
 }
 
 function speakModel() {
-  if (!currentPrompt || !("speechSynthesis" in window)) return;
+  if (!currentPrompt || !currentPrompt.model_answer || !("speechSynthesis" in window)) return;
   const u = new SpeechSynthesisUtterance(currentPrompt.model_answer);
   u.lang = "en-US";
   window.speechSynthesis.speak(u);
@@ -153,8 +275,8 @@ async function evaluateNow() {
     body: JSON.stringify({ level, transcript, seconds, prompt_data: currentPrompt })
   });
   const data = await res.json();
-  const ev = data.eval;
-  const up = data.upgrades;
+  const ev = data.eval || {};
+  const up = data.upgrades || {};
 
   let issuesHtml = (ev.grammar_issues || []).map(i =>
     `<li><b>${i.issue}:</b> "${i.original}" → "<b>${i.correction}</b>" (${i.explanation})</li>`
@@ -167,13 +289,13 @@ async function evaluateNow() {
   const rc = document.getElementById("resultCard");
   rc.style.display = "block";
   rc.innerHTML = `
-    <div class="score">${ev.overall_score} / 100</div>
-    <div>${ev.sentence_feedback}</div>
-    <div style="margin-top:6px;">${ev.target_grammar_feedback}</div>
-    <div style="margin-top:8px;"><b>Polished Version:</b> ${ev.corrected_full_text}</div>
+    <div class="score">${ev.overall_score ?? 0} / 100</div>
+    <div>${ev.sentence_feedback || ""}</div>
+    <div style="margin-top:6px;">${ev.target_grammar_feedback || ""}</div>
+    <div style="margin-top:8px;"><b>Polished Version:</b> ${ev.corrected_full_text || ""}</div>
     ${issuesHtml ? `<div style="margin-top:10px;"><b>Grammar Fixes:</b><ul>${issuesHtml}</ul></div>` : ""}
     <div style="margin-top:10px;"><b>Phrase Upgrades:</b><ul>${upgradesHtml}</ul></div>
-    <div style="margin-top:10px;"><b>Natural Rewrite:</b> ${up.native_rewrite}</div>
+    <div style="margin-top:10px;"><b>Natural Rewrite:</b> ${up.native_rewrite || ""}</div>
   `;
   refreshProgress();
 }
@@ -181,17 +303,19 @@ async function evaluateNow() {
 async function refreshProgress() {
   const res = await fetch("/api/progress");
   const data = await res.json();
+  const prog = data.progress || {};
+  const mistakes = data.mistakes || [];
   document.getElementById("stats").innerHTML = `
-    <span class="pill">Sessions: ${data.progress.total_sessions}</span>
-    <span class="pill">Avg Score: ${data.progress.average_score}</span>
-    <span class="pill">Pending Fixes: ${data.mistakes.length}</span>
+    <span class="pill">Sessions: ${prog.total_sessions ?? 0}</span>
+    <span class="pill">Avg Score: ${prog.average_score ?? 0}</span>
+    <span class="pill">Pending Fixes: ${mistakes.length}</span>
   `;
   const box = document.getElementById("mistakesBox");
-  if (!data.mistakes.length) {
+  if (!mistakes.length) {
     box.innerHTML = "<div style='color:#94a3b8;'>No pending mistakes right now.</div>";
     return;
   }
-  box.innerHTML = data.mistakes.map(m => `
+  box.innerHTML = mistakes.map(m => `
     <div class="mistake">
       <div><b>[${m.category}]</b> ${m.issue_summary}</div>
       <div style="margin-top:4px;">Say cleanly: <b>${m.corrected_sentence}</b></div>
@@ -218,6 +342,22 @@ init();
 """
 
 
+def _build_prompt_payload(level: str) -> dict:
+    chosen = get_random_prompt_for_level(level)
+    if chosen:
+        item = get_prompt_item(
+            level,
+            chosen.get("grammar_id", ""),
+            chosen.get("prompt_index", 0),
+        )
+    else:
+        topics = get_grammar_topics_for_level(level)
+        first_id = topics[0]["id"] if topics else ""
+        item = get_prompt_item(level, first_id, 0)
+    item["prompt_text"] = item.get("prompt", "")
+    return item
+
+
 @app.route("/")
 def index():
     return render_template_string(HTML_PAGE, levels_json=LEVELS)
@@ -226,8 +366,7 @@ def index():
 @app.route("/api/prompt")
 def api_prompt():
     level = request.args.get("level", LEVELS[0])
-    prompt = get_drill_prompt(level)
-    return jsonify(prompt)
+    return jsonify(_build_prompt_payload(level))
 
 
 @app.route("/api/evaluate", methods=["POST"])
@@ -236,27 +375,47 @@ def api_evaluate():
     level = body.get("level", LEVELS[0])
     transcript = (body.get("transcript") or "").strip()
     seconds = int(body.get("seconds") or 15)
-    prompt_data = body.get("prompt_data") or get_drill_prompt(level)
+    prompt_data = body.get("prompt_data") or _build_prompt_payload(level)
     target_sentences = int(prompt_data.get("target_sentences", 1))
 
     metrics = compute_metrics(transcript, seconds)
-    eval_report = evaluate_speech(transcript, prompt_data, target_sentences, metrics, level)
-    upgrades = generate_phrase_and_idiom_upgrades(transcript, prompt_data, level)
-    record_session_result(level, prompt_data.get("grammar_name", "Target Grammar"), eval_report)
+    eval_report = evaluate_speech_local(transcript, prompt_data, target_sentences, metrics)
+    upgrades = generate_upgrades_local(transcript, prompt_data, level)
+
+    score = int(eval_report.get("overall_score", 0))
+    PROGRESS_STATE["total_sessions"] += 1
+    PROGRESS_STATE["score_sum"] += score
+    PROGRESS_STATE["average_score"] = round(
+        PROGRESS_STATE["score_sum"] / max(1, PROGRESS_STATE["total_sessions"])
+    )
+
+    for issue in eval_report.get("grammar_issues", []):
+        PROGRESS_STATE["mistakes"].append({
+            "id": str(uuid.uuid4())[:8],
+            "category": issue.get("issue", "Grammar"),
+            "issue_summary": issue.get("explanation", ""),
+            "corrected_sentence": issue.get("correction", ""),
+        })
 
     return jsonify({"eval": eval_report, "upgrades": upgrades})
 
 
 @app.route("/api/progress")
 def api_progress():
-    return jsonify({"progress": load_user_progress(), "mistakes": get_due_mistakes()})
+    summary = {
+        "total_sessions": PROGRESS_STATE["total_sessions"],
+        "average_score": PROGRESS_STATE["average_score"],
+    }
+    return jsonify({"progress": summary, "mistakes": PROGRESS_STATE["mistakes"]})
 
 
 @app.route("/api/mistake/practice", methods=["POST"])
 def api_mistake_practice():
     body = request.get_json(force=True) or {}
-    ok = mark_mistake_practiced(body.get("mistake_id", ""), body.get("attempt", ""))
-    return jsonify({"cleared": ok})
+    mid = body.get("mistake_id", "")
+    before = len(PROGRESS_STATE["mistakes"])
+    PROGRESS_STATE["mistakes"] = [m for m in PROGRESS_STATE["mistakes"] if m["id"] != mid]
+    return jsonify({"cleared": len(PROGRESS_STATE["mistakes"]) < before})
 
 
 if __name__ == "__main__":
