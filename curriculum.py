@@ -1,291 +1,388 @@
-import os
-import re
-from flask import Flask, request, jsonify, render_template_string
+import random
+from typing import Dict, List, Optional, Any
 
-from curriculum import (
-    LEVELS,
-    get_grammar_topics_for_level,
-    get_prompt_item,
-    get_random_prompt_for_level,
-)
-from evaluator_engine import evaluate_speech
-from upgrade_engine import generate_phrase_and_idiom_upgrades
-from memory_engine import (
-    load_user_progress,
-    record_session_result,
-    get_due_mistakes,
-    mark_mistake_practiced,
-)
+LEVELS: List[str] = [
+    "Pre-Beginner",
+    "Beginner",
+    "Elementary",
+    "Pre-Intermediate",
+    "Intermediate",
+    "IELTS Speaking",
+]
 
-app = Flask(__name__)
+CURRICULUM: Dict[str, List[Dict[str, Any]]] = {
+    "Pre-Beginner": [
+        {
+            "id": "prebeg_be_present",
+            "grammar_name": "Present Simple — 'To Be' (am / is / are)",
+            "grammar_formula": "Subject + am / is / are + noun / adjective / place",
+            "topic_title": "Who I Am & Where I Am",
+            "required_cues": ["am", "is", "are", "i'm", "he's", "she's", "it's", "we're", "they're"],
+            "prompts": [
+                {
+                    "prompt": "Introduce yourself and state where you are right now.",
+                    "target_sentences": 1,
+                    "target_seconds": 10,
+                    "fallback_question": "Are you a student or a teacher, and where are you right now?",
+                    "starter_frame": "I am a ___ and I am ___.",
+                    "model_answer": "I am a teacher and I am in my room.",
+                },
+                {
+                    "prompt": "Describe how you feel today using 'am' or 'is'.",
+                    "target_sentences": 1,
+                    "target_seconds": 10,
+                    "fallback_question": "Is the weather warm today, and are you happy right now?",
+                    "starter_frame": "Today is ___ and I am ___.",
+                    "model_answer": "Today is sunny and I am ready.",
+                },
+            ],
+        },
+        {
+            "id": "prebeg_have_got",
+            "grammar_name": "Present Simple — 'Have / Has' for Possessions",
+            "grammar_formula": "I / You / We / They + have + noun  |  He / She / It + has + noun",
+            "topic_title": "Everyday Objects Around Me",
+            "required_cues": ["have", "has", "i've", "he's got", "have got", "has got"],
+            "prompts": [
+                {
+                    "prompt": "Name two things you have with you right now.",
+                    "target_sentences": 1,
+                    "target_seconds": 12,
+                    "fallback_question": "Do you have a phone and a notebook with you?",
+                    "starter_frame": "I have a ___ and a ___.",
+                    "model_answer": "I have a phone and a notebook.",
+                },
+            ],
+        },
+        {
+            "id": "prebeg_there_is_are",
+            "grammar_name": "There is / There are",
+            "grammar_formula": "There is + singular/uncountable noun  |  There are + plural noun",
+            "topic_title": "In My Classroom or Room",
+            "required_cues": ["there is", "there are", "there's", "there're"],
+            "prompts": [
+                {
+                    "prompt": "Say one thing that is in your room and two things that are there.",
+                    "target_sentences": 2,
+                    "target_seconds": 18,
+                    "fallback_question": "Is there a table in your room, and are there chairs near it?",
+                    "starter_frame": "There is a ___. There are ___.",
+                    "model_answer": "There is a desk near the window. There are two chairs by the table.",
+                },
+            ],
+        },
+    ],
+    "Beginner": [
+        {
+            "id": "beg_present_simple_routine",
+            "grammar_name": "Present Simple — Daily Routines & Habits",
+            "grammar_formula": "I / We / They + base verb  |  He / She / It + verb + -s/-es",
+            "topic_title": "Daily Morning Routine",
+            "required_cues": ["wake", "wakes", "go", "goes", "eat", "eats", "drink", "drinks", "work", "works", "study", "studies", "start", "starts", "get", "gets"],
+            "prompts": [
+                {
+                    "prompt": "Tell what time you wake up and what you do first in the morning.",
+                    "target_sentences": 2,
+                    "target_seconds": 20,
+                    "fallback_question": "What time do you wake up, and what do you drink in the morning?",
+                    "starter_frame": "I wake up at ___. Then I ___.",
+                    "model_answer": "I wake up at seven o'clock. Then I drink tea and prepare my lessons.",
+                },
+            ],
+        },
+        {
+            "id": "beg_present_continuous",
+            "grammar_name": "Present Continuous — Actions Happening Right Now",
+            "grammar_formula": "Subject + am / is / are + verb-ing",
+            "topic_title": "What Is Happening Right Now",
+            "required_cues": ["am ", "is ", "are ", "ing"],
+            "prompts": [
+                {
+                    "prompt": "State what you are doing right now and what someone else is doing.",
+                    "target_sentences": 2,
+                    "target_seconds": 20,
+                    "fallback_question": "Are you speaking English right now, and is anyone else talking near you?",
+                    "starter_frame": "Right now I am ___. Someone else is ___.",
+                    "model_answer": "Right now I am speaking English for practice. My friend is sitting next to me.",
+                },
+            ],
+        },
+        {
+            "id": "beg_can_ability",
+            "grammar_name": "Modal 'Can / Can't' — Ability & Possibility",
+            "grammar_formula": "Subject + can / can't + base verb",
+            "topic_title": "Skills I Have & Skills I Want",
+            "required_cues": ["can ", "can't ", "cannot "],
+            "prompts": [
+                {
+                    "prompt": "Mention one thing you can do well and one thing you cannot do yet.",
+                    "target_sentences": 2,
+                    "target_seconds": 20,
+                    "fallback_question": "Can you swim or cook well, and what skill can you not do yet?",
+                    "starter_frame": "I can ___ well. I can't ___ yet.",
+                    "model_answer": "I can cook rice very well. I can't drive a car yet.",
+                },
+            ],
+        },
+    ],
+    "Elementary": [
+        {
+            "id": "elem_past_simple",
+            "grammar_name": "Past Simple — Completed Past Events",
+            "grammar_formula": "Subject + past verb (-ed or irregular past) + time marker",
+            "topic_title": "Yesterday or Last Weekend",
+            "required_cues": ["yesterday", "last ", "ago", "went", "had", "did", "made", "saw", "spoke", "played", "studied", "visited"],
+            "prompts": [
+                {
+                    "prompt": "Share two things you did yesterday or last weekend.",
+                    "target_sentences": 2,
+                    "target_seconds": 25,
+                    "fallback_question": "Where did you go yesterday, and who did you meet?",
+                    "starter_frame": "Yesterday I ___. After that, I ___.",
+                    "model_answer": "Yesterday I visited the market in the afternoon. Later, I spoke with my students.",
+                },
+            ],
+        },
+        {
+            "id": "elem_comparatives",
+            "grammar_name": "Comparatives — Comparing Two Things",
+            "grammar_formula": "Adjective + -er + than  |  more + long adjective + than",
+            "topic_title": "Comparing Places, Food, or Study Methods",
+            "required_cues": ["than", "better", "worse", "more "],
+            "prompts": [
+                {
+                    "prompt": "Compare speaking practice with silent reading using a comparative.",
+                    "target_sentences": 2,
+                    "target_seconds": 25,
+                    "fallback_question": "Is speaking out loud more helpful than silent reading for fluency, and why?",
+                    "starter_frame": "Speaking out loud is ___ than ___. It helps me ___.",
+                    "model_answer": "Speaking out loud is more effective than silent reading for building confidence.",
+                },
+            ],
+        },
+        {
+            "id": "elem_going_to_future",
+            "grammar_name": "Future 'Be Going To' — Planned Intentions",
+            "grammar_formula": "Subject + am / is / are + going to + base verb",
+            "topic_title": "Plans for This Week",
+            "required_cues": ["going to", "gonna"],
+            "prompts": [
+                {
+                    "prompt": "State two concrete plans you are going to carry out this week.",
+                    "target_sentences": 2,
+                    "target_seconds": 25,
+                    "fallback_question": "What are you going to practice this week, and when are you going to do it?",
+                    "starter_frame": "This week I am going to ___. On ___, I am going to ___.",
+                    "model_answer": "This week I am going to practice speaking for ten minutes every day.",
+                },
+            ],
+        },
+    ],
+    "Pre-Intermediate": [
+        {
+            "id": "preint_present_perfect",
+            "grammar_name": "Present Perfect — Experience & Unfinished Time",
+            "grammar_formula": "Subject + have / has + past participle (V3) + ever/never/for/since/already",
+            "topic_title": "Life Experiences & Recent Progress",
+            "required_cues": ["have ", "has ", "haven't", "hasn't", "ever", "never", "already", "since", "for "],
+            "prompts": [
+                {
+                    "prompt": "Say something you have achieved or experienced and how long you have been doing it.",
+                    "target_sentences": 2,
+                    "target_seconds": 30,
+                    "fallback_question": "Have you ever spoken in front of a large group, and how long have you studied English?",
+                    "starter_frame": "I have ___. I have ___ for/since ___.",
+                    "model_answer": "I have spoken in front of many groups over the years. I have focused on clear communication.",
+                },
+            ],
+        },
+        {
+            "id": "preint_first_conditional",
+            "grammar_name": "First Conditional — Real Future Cause & Result",
+            "grammar_formula": "If + Present Simple, Subject + will / can / might + base verb",
+            "topic_title": "Cause and Effect in Daily Decisions",
+            "required_cues": ["if ", "will ", "won't", "can ", "might "],
+            "prompts": [
+                {
+                    "prompt": "Explain what will happen if a learner practices speaking every day for a month.",
+                    "target_sentences": 2,
+                    "target_seconds": 30,
+                    "fallback_question": "If you practice every single day, what will improve first in your speaking?",
+                    "starter_frame": "If a learner practices ___, they will ___.",
+                    "model_answer": "If a learner practices every single day, their confidence and speed will rise quickly.",
+                },
+            ],
+        },
+        {
+            "id": "preint_past_cont_vs_simple",
+            "grammar_name": "Past Continuous vs. Past Simple — Interrupted Action",
+            "grammar_formula": "Was / were + verb-ing  WHEN / WHILE  Past Simple",
+            "topic_title": "A Moment When Plans Changed",
+            "required_cues": ["was ", "were ", "when ", "while "],
+            "prompts": [
+                {
+                    "prompt": "Describe what you were doing when something unexpected happened.",
+                    "target_sentences": 3,
+                    "target_seconds": 35,
+                    "fallback_question": "What were you doing when a sudden change happened, and what happened next?",
+                    "starter_frame": "I was ___ when ___. Then I ___.",
+                    "model_answer": "I was preparing notes when my phone rang. At first, I paused to listen. Then I adjusted my plan.",
+                },
+            ],
+        },
+    ],
+    "Intermediate": [
+        {
+            "id": "int_second_conditional",
+            "grammar_name": "Second Conditional — Hypothetical & Unreal Situations",
+            "grammar_formula": "If + Past Simple (were), Subject + would / could / might + base verb",
+            "topic_title": "Imagining Ideal Learning or Work Environments",
+            "required_cues": ["if ", "would ", "wouldn't", "could ", "might ", "were "],
+            "prompts": [
+                {
+                    "prompt": "Explain how you would design an ideal speaking classroom if budget were unlimited.",
+                    "target_sentences": 3,
+                    "target_seconds": 40,
+                    "fallback_question": "If you could change one rule in English classes, what would you change and why?",
+                    "starter_frame": "If I could ___, I would ___. This would help because ___.",
+                    "model_answer": "If I could redesign speaking classes, I would make every learner speak every session. It would build real fluency faster.",
+                },
+            ],
+        },
+        {
+            "id": "int_passive_voice",
+            "grammar_name": "Passive Voice — Focus on Action or Outcome",
+            "grammar_formula": "Subject + be (in tense) + past participle (V3) (+ by agent)",
+            "topic_title": "How Habits, Skills, or Traditions Are Built",
+            "required_cues": ["is ", "are ", "was ", "were ", "been ", "made ", "built ", "taught ", "learned ", "used "],
+            "prompts": [
+                {
+                    "prompt": "Explain how strong speaking habits are built over time using passive structures.",
+                    "target_sentences": 3,
+                    "target_seconds": 40,
+                    "fallback_question": "How are good habits formed, and how should mistakes be handled?",
+                    "starter_frame": "Strong habits are built when ___. Mistakes should be ___.",
+                    "model_answer": "Strong habits are built when key patterns are practiced consistently. Mistakes should be treated as feedback.",
+                },
+            ],
+        },
+        {
+            "id": "int_reported_speech",
+            "grammar_name": "Reported Speech — Sharing Advice & Opinions",
+            "grammar_formula": "Reporting verb (said / told / advised / explained) + natural clause",
+            "topic_title": "Best Advice You Have Heard",
+            "required_cues": ["said", "told", "advised", "explained", "suggested", "mentioned"],
+            "prompts": [
+                {
+                    "prompt": "Share a piece of advice a mentor, teacher, or friend gave you and why it mattered.",
+                    "target_sentences": 3,
+                    "target_seconds": 40,
+                    "fallback_question": "What is the best advice someone ever gave you about learning or communication?",
+                    "starter_frame": "A mentor told me that ___. I found this helpful because ___.",
+                    "model_answer": "A mentor told me that clarity matters more than sounding fancy. Simple, accurate sentences win every time.",
+                },
+            ],
+        },
+    ],
+    "IELTS Speaking": [
+        {
+            "id": "ielts_hedging_speculation",
+            "grammar_name": "IELTS Part 3 — Nuanced Hedging, Modals & Concession",
+            "grammar_formula": "While / Although + clause, + modal deduction / hedging (tend to, arguably, is likely to)",
+            "topic_title": "Technology, Education & Modern Work",
+            "required_cues": ["tend to", "likely to", "although", "while", "whereas", "arguably", "may ", "might ", "could "],
+            "prompts": [
+                {
+                    "prompt": "Discuss whether digital tools improve real-world communication skills or weaken them.",
+                    "target_sentences": 4,
+                    "target_seconds": 50,
+                    "fallback_question": "While digital tools make practice accessible, do people rely on them too heavily?",
+                    "starter_frame": "While digital tools can ___, they may also ___ if ___. Ultimately, ___.",
+                    "model_answer": "While digital tools make daily practice accessible, they cannot replace real human interaction alone. Active speaking determines real progress.",
+                },
+            ],
+        },
+        {
+            "id": "ielts_part2_narrative_arc",
+            "grammar_name": "IELTS Part 2 — Complex Clauses & Time/Contrast Connectors",
+            "grammar_formula": "Subordinating conjunctions (not only... but also, despite, which, however)",
+            "topic_title": "A Challenge That Changed Your Approach",
+            "required_cues": ["not only", "despite", "although", "which", "who", "however", "therefore"],
+            "prompts": [
+                {
+                    "prompt": "Describe a demanding challenge you faced, how you responded step by step, and what changed afterward.",
+                    "target_sentences": 4,
+                    "target_seconds": 60,
+                    "fallback_question": "Tell me about a time when something didn't go as planned and what you learned.",
+                    "starter_frame": "One challenge occurred when ___, which forced me to ___. Despite ___, I ___.",
+                    "model_answer": "One challenge occurred when plans shifted quickly, which pushed me to stay calm. Despite time pressure, I broke it into steps and learned a lot.",
+                },
+            ],
+        },
+    ],
+}
 
 
-def compute_metrics(transcript: str, seconds: int) -> dict:
-    words = re.findall(r"[a-zA-Z']+", transcript or "")
-    wc = len(words)
-    dur = max(1, int(seconds or 10))
-    wpm = round((wc / dur) * 60)
-    fillers = len(re.findall(r"\b(?:um+|uh+|er+|ah+|like)\b", (transcript or "").lower()))
-    if wc == 0:
-        pace = "No Speech"
-    elif wpm < 85:
-        pace = "Slow / Deliberate"
-    elif wpm > 165:
-        pace = "Fast"
-    else:
-        pace = "Natural"
+def get_grammar_topics_for_level(level: str) -> List[Dict[str, Any]]:
+    return CURRICULUM.get(level, [])
+
+
+def get_prompt_item(level: str, grammar_id: str, prompt_index: int = 0) -> Dict[str, Any]:
+    topics = get_grammar_topics_for_level(level)
+    if not topics:
+        return {
+            "grammar_id": "default",
+            "grammar_name": "General Spoken English",
+            "grammar_formula": "Subject + Verb + Object / Complement",
+            "required_cues": [],
+            "topic_title": "Everyday Speaking",
+            "prompt": "Speak clearly about your day and what you are working on.",
+            "target_sentences": 2,
+            "target_seconds": 20,
+            "fallback_question": "What did you do today, and what are you planning next?",
+            "starter_frame": "Today I ___. Next, I plan to ___.",
+            "model_answer": "Today I practiced speaking English carefully. Next, I plan to review my notes.",
+        }
+
+    chosen_topic = next((t for t in topics if t["id"] == grammar_id), topics[0])
+    prompts = chosen_topic.get("prompts", [])
+    if not prompts:
+        prompts = [
+            {
+                "prompt": f"Give an example using {chosen_topic['grammar_name']}.",
+                "target_sentences": 2,
+                "target_seconds": 20,
+                "fallback_question": f"Can you answer a question using {chosen_topic['grammar_name']}?",
+                "starter_frame": "I ___.",
+                "model_answer": "I practice speaking every day.",
+            }
+        ]
+
+    safe_idx = prompt_index % len(prompts)
+    p = prompts[safe_idx]
     return {
-        "word_count": wc,
-        "duration_sec": dur,
-        "wpm": wpm,
-        "filler_count": fillers,
-        "pace_label": pace,
+        "grammar_id": chosen_topic["id"],
+        "grammar_name": chosen_topic["grammar_name"],
+        "grammar_formula": chosen_topic["grammar_formula"],
+        "required_cues": chosen_topic.get("required_cues", []),
+        "topic_title": chosen_topic["topic_title"],
+        "prompt": p["prompt"],
+        "target_sentences": p.get("target_sentences", 2),
+        "target_seconds": p.get("target_seconds", 20),
+        "fallback_question": p.get("fallback_question", p["prompt"]),
+        "starter_frame": p.get("starter_frame", ""),
+        "model_answer": p.get("model_answer", ""),
     }
 
 
-HTML_PAGE = """
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Born to Basics</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; background: #0f172a; color: #f8fafc; }
-    .wrap { max-width: 780px; margin: 0 auto; padding: 16px; }
-    .banner { background: linear-gradient(135deg, #1e3a8a, #0f172a); padding: 18px; border-radius: 14px; border: 1px solid #334155; margin-bottom: 14px; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
-    select, textarea, input, button { width: 100%; box-sizing: border-box; border-radius: 10px; padding: 12px; font-size: 16px; margin-top: 8px; }
-    select, textarea, input { background: #0f172a; color: #f8fafc; border: 1px solid #475569; }
-    button { background: #2563eb; color: #fff; border: none; font-weight: 600; cursor: pointer; }
-    button.secondary { background: #334155; }
-    .row { display: flex; gap: 10px; }
-    .row > button { flex: 1; }
-    .score { font-size: 28px; font-weight: 700; color: #38bdf8; }
-    .pill { display: inline-block; background: #0f172a; padding: 6px 10px; border-radius: 999px; font-size: 13px; margin-right: 6px; margin-top: 6px; }
-    .mistake { background: #0f172a; padding: 12px; border-radius: 10px; margin-top: 10px; border-left: 4px solid #f59e0b; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="banner">
-      <h1 style="margin:0;">Born to Basics</h1>
-      <p style="margin:6px 0 0; color:#cbd5e1;">Pre-Beginner to IELTS Speaking & Grammar Coach</p>
-      <div id="stats"></div>
-    </div>
-
-    <div class="card">
-      <label><b>Level</b></label>
-      <select id="levelSelect" onchange="loadPrompt()"></select>
-      <div id="promptBox" style="margin-top:12px;"></div>
-      <button type="button" class="secondary" onclick="loadPrompt()">New Prompt</button>
-    </div>
-
-    <div class="card">
-      <label><b>Speak or Type Your Answer</b></label>
-      <div class="row">
-        <button type="button" class="secondary" onclick="startVoice()">Mic Speak</button>
-        <button type="button" class="secondary" onclick="speakModel()">Listen Model</button>
-      </div>
-      <textarea id="transcript" rows="4" placeholder="Tap Mic Speak or type your spoken sentences here..."></textarea>
-      <label style="display:block; margin-top:10px;"><b>Speaking Time (seconds)</b></label>
-      <input id="seconds" type="number" value="15" min="1" max="300" />
-      <button type="button" onclick="evaluateNow()">Evaluate My Speech</button>
-    </div>
-
-    <div id="resultCard" class="card" style="display:none;"></div>
-
-    <div class="card">
-      <h3 style="margin-top:0;">Mistake Review Queue</h3>
-      <div id="mistakesBox">Loading...</div>
-    </div>
-  </div>
-
-<script>
-const LEVELS = {{ levels_json | safe }};
-let currentPrompt = null;
-
-function init() {
-  const sel = document.getElementById("levelSelect");
-  LEVELS.forEach(l => {
-    const opt = document.createElement("option");
-    opt.value = l;
-    opt.textContent = l;
-    sel.appendChild(opt);
-  });
-  loadPrompt();
-  refreshProgress();
-}
-
-async function loadPrompt() {
-  const level = document.getElementById("levelSelect").value;
-  const res = await fetch(`/api/prompt?level=${encodeURIComponent(level)}`);
-  currentPrompt = await res.json();
-  document.getElementById("promptBox").innerHTML = `
-    <div><b>Topic:</b> ${currentPrompt.topic_title || ""}</div>
-    <div><b>Grammar:</b> ${currentPrompt.grammar_name || ""} <i>(${currentPrompt.grammar_formula || ""})</i></div>
-    <div style="margin-top:6px;"><b>Target Sentences:</b> ${currentPrompt.target_sentences || 1}</div>
-    <p style="font-size:17px; margin:10px 0;"><b>Prompt:</b> ${currentPrompt.prompt_text || currentPrompt.prompt || ""}</p>
-    <div style="color:#cbd5e1; font-size:14px;"><b>Starter:</b> ${currentPrompt.starter_frame || ""}</div>
-    <div style="color:#94a3b8; font-size:14px; margin-top:4px;"><b>Example:</b> ${currentPrompt.model_answer || ""}</div>
-  `;
-}
-
-function speakModel() {
-  if (!currentPrompt || !currentPrompt.model_answer || !("speechSynthesis" in window)) return;
-  const u = new SpeechSynthesisUtterance(currentPrompt.model_answer);
-  u.lang = "en-US";
-  window.speechSynthesis.speak(u);
-}
-
-function startVoice() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    alert("Browser speech recognition isn't available here—type or use your keyboard mic in the box.");
-    return;
-  }
-  const rec = new SR();
-  rec.lang = "en-US";
-  rec.onresult = (e) => {
-    const text = Array.from(e.results).map(r => r[0].transcript).join(" ");
-    document.getElementById("transcript").value = text;
-  };
-  rec.start();
-}
-
-async function evaluateNow() {
-  const level = document.getElementById("levelSelect").value;
-  const transcript = document.getElementById("transcript").value;
-  const seconds = document.getElementById("seconds").value;
-  const res = await fetch("/api/evaluate", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({ level, transcript, seconds, prompt_data: currentPrompt })
-  });
-  const data = await res.json();
-  const ev = data.eval || {};
-  const up = data.upgrades || {};
-
-  let issuesHtml = (ev.grammar_issues || []).map(i =>
-    `<li><b>${i.issue}:</b> "${i.original}" → "<b>${i.correction}</b>" (${i.explanation})</li>`
-  ).join("");
-
-  let upgradesHtml = (up.phrase_upgrades || []).map(p =>
-    `<li>"<b>${p.basic}</b>" → <b>${p.upgraded}</b> (${p.usage_note})</li>`
-  ).join("");
-
-  const rc = document.getElementById("resultCard");
-  rc.style.display = "block";
-  rc.innerHTML = `
-    <div class="score">${ev.overall_score ?? 0} / 100</div>
-    <div>${ev.sentence_feedback || ""}</div>
-    <div style="margin-top:6px;">${ev.target_grammar_feedback || ""}</div>
-    <div style="margin-top:8px;"><b>Polished Version:</b> ${ev.corrected_full_text || ""}</div>
-    ${issuesHtml ? `<div style="margin-top:10px;"><b>Grammar Fixes:</b><ul>${issuesHtml}</ul></div>` : ""}
-    <div style="margin-top:10px;"><b>Phrase Upgrades:</b><ul>${upgradesHtml}</ul></div>
-    <div style="margin-top:10px;"><b>Natural Rewrite:</b> ${up.native_rewrite || ""}</div>
-  `;
-  refreshProgress();
-}
-
-async function refreshProgress() {
-  const res = await fetch("/api/progress");
-  const data = await res.json();
-  const prog = data.progress || {};
-  const mistakes = data.mistakes || [];
-  document.getElementById("stats").innerHTML = `
-    <span class="pill">Sessions: ${prog.total_sessions ?? 0}</span>
-    <span class="pill">Avg Score: ${prog.average_score ?? 0}</span>
-    <span class="pill">Pending Fixes: ${mistakes.length}</span>
-  `;
-  const box = document.getElementById("mistakesBox");
-  if (!mistakes.length) {
-    box.innerHTML = "<div style='color:#94a3b8;'>No pending mistakes right now.</div>";
-    return;
-  }
-  box.innerHTML = mistakes.map(m => `
-    <div class="mistake">
-      <div><b>[${m.category}]</b> ${m.issue_summary}</div>
-      <div style="margin-top:4px;">Say cleanly: <b>${m.corrected_sentence}</b></div>
-      <input id="fix_${m.id}" placeholder="Type or speak the corrected line..." />
-      <button type="button" onclick="clearMistake('${m.id}')">Mark Practiced</button>
-    </div>
-  `).join("");
-}
-
-async function clearMistake(id) {
-  const val = document.getElementById("fix_" + id).value;
-  await fetch("/api/mistake/practice", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({ mistake_id: id, attempt: val })
-  });
-  refreshProgress();
-}
-
-init();
-</script>
-</body>
-</html>
-"""
-
-
-def _build_prompt_payload(level: str) -> dict:
-    chosen = get_random_prompt_for_level(level)
-    if chosen:
-        item = get_prompt_item(
-            level,
-            chosen.get("grammar_id", ""),
-            chosen.get("prompt_index", 0),
-        )
-    else:
-        topics = get_grammar_topics_for_level(level)
-        first_id = topics[0]["id"] if topics else ""
-        item = get_prompt_item(level, first_id, 0)
-    item["prompt_text"] = item.get("prompt", "")
-    return item
-
-
-@app.route("/")
-def index():
-    return render_template_string(HTML_PAGE, levels_json=LEVELS)
-
-
-@app.route("/api/prompt")
-def api_prompt():
-    level = request.args.get("level", LEVELS[0])
-    return jsonify(_build_prompt_payload(level))
-
-
-@app.route("/api/evaluate", methods=["POST"])
-def api_evaluate():
-    body = request.get_json(force=True) or {}
-    level = body.get("level", LEVELS[0])
-    transcript = (body.get("transcript") or "").strip()
-    seconds = int(body.get("seconds") or 15)
-    prompt_data = body.get("prompt_data") or _build_prompt_payload(level)
-    target_sentences = int(prompt_data.get("target_sentences", 1))
-
-    metrics = compute_metrics(transcript, seconds)
-    eval_report = evaluate_speech(transcript, prompt_data, target_sentences, metrics, level)
-    upgrades = generate_phrase_and_idiom_upgrades(transcript, prompt_data, level)
-    record_session_result(level, prompt_data.get("grammar_name", "Target Grammar"), eval_report)
-
-    return jsonify({"eval": eval_report, "upgrades": upgrades})
-
-
-@app.route("/api/progress")
-def api_progress():
-    return jsonify({"progress": load_user_progress(), "mistakes": get_due_mistakes()})
-
-
-@app.route("/api/mistake/practice", methods=["POST"])
-def api_mistake_practice():
-    body = request.get_json(force=True) or {}
-    ok = mark_mistake_practiced(body.get("mistake_id", ""), body.get("attempt", ""))
-    return jsonify({"cleared": ok})
-
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
+def get_random_prompt_for_level(level: str) -> Optional[Dict[str, Any]]:
+    topics = get_grammar_topics_for_level(level)
+    if not topics:
+        return None
+    topic = random.choice(topics)
+    prompts = topic.get("prompts", [])
+    idx = random.randrange(len(prompts)) if prompts else 0
+    return {
+        "grammar_id": topic["id"],
+        "prompt_index": idx,
+    }
