@@ -1,5 +1,5 @@
-streamlit 
-gTTS
-google-genai
-openai
+streamlit>=1.38.0
+gTTS>=2.5.1
+SpeechRecognition>=3.10.0
+
 
